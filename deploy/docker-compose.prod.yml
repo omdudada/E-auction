@@ -1,0 +1,89 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: nmc-prod-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: nmc_eauction
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Set POSTGRES_ADMIN_PASSWORD}
+    volumes:
+      - nmc_pg_data:/var/lib/postgresql/data
+      - ../database:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d nmc_eauction"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: nmc-prod-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD}"]
+    volumes:
+      - nmc_redis_data:/data
+
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    container_name: nmc-prod-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD}
+    volumes:
+      - nmc_minio_data:/data
+
+  backend:
+    image: eclipse-temurin:17-jre-alpine
+    container_name: nmc-prod-backend
+    restart: unless-stopped
+    working_dir: /app
+    command: ["java", "-jar", "/app/nmc-eauction-api-0.1.0.jar"]
+    volumes:
+      - ../backend/target/nmc-eauction-api-0.1.0.jar:/app/nmc-eauction-api-0.1.0.jar:ro
+    environment:
+      NODE_ENV: production
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/nmc_eauction
+      SPRING_DATASOURCE_USERNAME: ${APP_DB_USER:-ea_app_user}
+      SPRING_DATASOURCE_PASSWORD: ${APP_DB_PASSWORD:?Set APP_DB_PASSWORD}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?Set 64-char JWT_SECRET}
+      KYC_ENCRYPTION_KEY_HEX: ${KYC_ENCRYPTION_KEY_HEX:?Set 64-hex AES-256 key}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      CORS_ORIGIN: ${CORS_ORIGIN:-https://eauction.nmc.gov.in}
+      SMS_PROVIDER: ${SMS_PROVIDER:-msg91}
+      RATE_LIMIT_ENABLED: "true"
+      RATE_LIMIT_AUTH_PER_MIN: "15"
+      RATE_LIMIT_BIDS_PER_MIN: "60"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      minio:
+        condition: service_started
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: nmc-prod-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ../frontend/dist:/usr/share/nginx/html:ro
+      - ./nginx/nmc-eauction.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+    depends_on:
+      - backend
+
+volumes:
+  nmc_pg_data:
+  nmc_redis_data:
+  nmc_minio_data:
